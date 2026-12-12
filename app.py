@@ -34,7 +34,6 @@ st.markdown("""
 # --- 2. SETUP (CLOUD + LOCAL COMPATIBLE) ---
 load_dotenv()
 
-# Check if running on Streamlit Cloud (secrets exist), otherwise use local .env
 if "GEMINI_API_KEY" in st.secrets:
     api_key = st.secrets["GEMINI_API_KEY"]
 else:
@@ -99,14 +98,16 @@ if uploaded_file is not None:
     if "messages" not in st.session_state:
         st.session_state.messages = []
 
+    # Display chat history (Changed avatar to 👤)
     for message in st.session_state.messages:
-        with st.chat_message(message["role"], avatar="🧑‍💻" if message["role"] == "user" else "🤖"):
+        with st.chat_message(message["role"], avatar="👤" if message["role"] == "user" else "🤖"):
             st.markdown(message["content"])
 
     if prompt := st.chat_input("Ask anything about this document..."):
         
         st.session_state.messages.append({"role": "user", "content": prompt})
-        with st.chat_message("user", avatar="🧑‍💻"):
+        # Changed avatar to 👤
+        with st.chat_message("user", avatar="👤"):
             st.markdown(prompt)
 
         with st.chat_message("assistant", avatar="🤖"):
