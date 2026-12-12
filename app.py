@@ -6,6 +6,7 @@ import chromadb
 from google import genai
 from dotenv import load_dotenv
 import hashlib
+import re
 
 # --- 1. PAGE CONFIG & CUSTOM CSS ---
 st.set_page_config(page_title="AI Document Chat", page_icon="✨", layout="centered")
@@ -31,9 +32,8 @@ st.markdown("""
     </style>
 """, unsafe_allow_html=True)
 
-# --- 2. SETUP (CLOUD + LOCAL COMPATIBLE) ---
+# --- 2. SETUP ---
 load_dotenv()
-
 if "GEMINI_API_KEY" in st.secrets:
     api_key = st.secrets["GEMINI_API_KEY"]
 else:
@@ -65,20 +65,45 @@ with st.sidebar:
 # --- 4. PROCESS DOCUMENT ---
 if uploaded_file is not None:
     reader = PdfReader(uploaded_file)
-    full_text = "".join([page.extract_text() + "\n" for page in reader.pages if page.extract_text()])
     
+    # Extract text page by page
+    full_text = ""
+    for page in reader.pages:
+        if page.extract_text():
+            full_text += page.extract_text() + "\n"
+            
     doc_hash = hashlib.md5(full_text.encode()).hexdigest()
     
     if "current_doc" not in st.session_state or st.session_state.current_doc != doc_hash:
         with st.spinner("🧠 Analyzing document..."):
-            words = full_text.split()
-            chunks = [" ".join(words[i:i + 100]) for i in range(0, len(words), 100)]
+            # UPGRADED CHUNKING: Split by paragraphs instead of blindly chopping words
+            # This keeps sections together and looks much cleaner
+            raw_paragraphs = re.split(r'\n\s*\n', full_text)
+            chunks = []
+            current_chunk = ""
+            
+            for para in raw_paragraphs:
+                # If adding this paragraph makes the chunk too big, save it and start a new one
+                if len(current_chunk) + len(para) > 1000: 
+                    if current_chunk.strip():
+                        chunks.append(current_chunk.strip())
+                    current_chunk = para
+                else:
+                    current_chunk += "\n" + para
+            
+            # Don't forget the last chunk
+            if current_chunk.strip():
+                chunks.append(current_chunk.strip())
+            
+            # Fallback just in case the PDF has no paragraph breaks
+            if len(chunks) == 0:
+                words = full_text.split()
+                chunks = [" ".join(words[i:i + 150]) for i in range(0, len(words), 150)]
             
             model = load_model()
             embeddings = model.encode(chunks)
             
             chroma_client = chromadb.Client()
-            
             try:
                 chroma_client.delete_collection(name=f"doc_{doc_hash}")
             except Exception:
@@ -98,7 +123,6 @@ if uploaded_file is not None:
     if "messages" not in st.session_state:
         st.session_state.messages = []
 
-    # Display chat history (Changed avatar to 👤)
     for message in st.session_state.messages:
         with st.chat_message(message["role"], avatar="👤" if message["role"] == "user" else "🤖"):
             st.markdown(message["content"])
@@ -106,15 +130,18 @@ if uploaded_file is not None:
     if prompt := st.chat_input("Ask anything about this document..."):
         
         st.session_state.messages.append({"role": "user", "content": prompt})
-        # Changed avatar to 👤
         with st.chat_message("user", avatar="👤"):
             st.markdown(prompt)
 
         with st.chat_message("assistant", avatar="🤖"):
             with st.spinner("Thinking..."):
                 question_embedding = st.session_state.model.encode(prompt).tolist()
+                # We only need to pull 1 or 2 chunks now since they are larger paragraphs
                 results = st.session_state.collection.query(query_embeddings=[question_embedding], n_results=2)
-                context = "\n\n".join(results['documents'][0])
+                
+                # Format the chunks nicely
+                sources = results['documents'][0]
+                context = "\n\n---\n\n".join(sources)
                 
                 rag_prompt = f"""
                 You are a helpful assistant. Answer the user's question using ONLY the context provided below. 
@@ -134,8 +161,11 @@ if uploaded_file is not None:
                 
                 st.markdown(answer)
                 
-                with st.expander("🔍 View Source Chunks"):
-                    st.info(context)
+                # CLEANED UP SOURCE CHUNKS DISPLAY
+                with st.expander("🔍 View Source Context"):
+                    for i, source in enumerate(sources):
+                        st.markdown(f"**Source {i+1}:**")
+                        st.info(source)
 
         st.session_state.messages.append({"role": "assistant", "content": answer})
 
